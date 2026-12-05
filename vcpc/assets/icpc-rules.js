@@ -502,19 +502,61 @@
     return TIER_INITIAL[tier] || defaultRange();
   }
 
+  function ratingLimits() {
+    var cfg = V.CONFIG && V.CONFIG.rating ? V.CONFIG.rating : {};
+    return {
+      step: Number(cfg.initialStep) || 25,
+      min: Number(cfg.min) || 500,
+      max: Number(cfg.max) || 4000
+    };
+  }
+
+  // 玩家可把建队初始评级改成自己的值：单个数字＝锁定，a-b＝在该区间随机
+  function parseRatingInput(raw) {
+    var text = String(raw == null ? '' : raw).trim();
+    if (!text) return { kind: 'auto' };
+    var lim = ratingLimits();
+    function grid(n) {
+      return clamp(Math.round(n / lim.step) * lim.step, lim.min, lim.max);
+    }
+    var band = text.match(/^(\d{1,5})(?:\s*[-~—–]\s*|\s*(?:到|至)\s*)(\d{1,5})$/);
+    if (band) {
+      var lo = grid(Number(band[1]));
+      var hi = grid(Number(band[2]));
+      return { kind: 'range', band: lo <= hi ? [lo, hi] : [hi, lo], text: text };
+    }
+    if (!/^\d{1,5}$/.test(text)) return { kind: 'bad', text: text };
+    return { kind: 'fixed', value: grid(Number(text)), text: text };
+  }
+
+  function ratingSpec() {
+    var st = App && App.state;
+    var spec = st && st.icpcRatingSpec;
+    return spec && (spec.kind === 'fixed' || spec.kind === 'range') ? spec : null;
+  }
+
+  function rollBand(band, rng) {
+    var lim = ratingLimits();
+    var lo = Math.ceil(band[0] / lim.step) * lim.step;
+    var hi = Math.floor(band[1] / lim.step) * lim.step;
+    if (lo > hi) return gridMid(band, lim);
+    if (!rng || typeof rng.int !== 'function') return gridMid(band, lim);
+    return clamp(rng.int(lo / lim.step, hi / lim.step) * lim.step, lim.min, lim.max);
+  }
+
+  function gridMid(band, lim) {
+    return clamp(Math.round((band[0] + band[1]) / 2 / lim.step) * lim.step, lim.min, lim.max);
+  }
+
   if (Rating && typeof Rating.initialRating === 'function') {
     var origInitialRating = Rating.initialRating;
     Rating.initialRating = function (rng) {
+      var spec = ratingSpec();
+      if (spec && spec.kind === 'fixed') return spec.value;
+      if (spec && spec.kind === 'range') return rollBand(spec.band, rng);
       var tier = draftTier();
       if (!TIER_INITIAL[tier]) return origInitialRating.apply(this, arguments);
-      var cfg = V.CONFIG && V.CONFIG.rating ? V.CONFIG.rating : {};
-      var step = Number(cfg.initialStep) || 25;
-      var band = TIER_INITIAL[tier];
-      var lo = Math.ceil(band[0] / step) * step;
-      var hi = Math.floor(band[1] / step) * step;
-      if (!rng || typeof rng.int !== 'function') return Math.round((lo + hi) / 2);
-      var roll = rng.int(lo / step, hi / step) * step;
-      return clamp(roll, Number(cfg.min) || 500, Number(cfg.max) || 4000);
+      return rollBand(TIER_INITIAL[tier], rng);
     };
   }
 
@@ -669,7 +711,7 @@
       '.icpc-school{margin-top:14px}',
       '.icpc-school-select{width:100%;padding:9px 10px;border-radius:8px;border:1px solid rgba(0,0,0,.16);background:#fff;color:#1b1c1d;font:inherit;font-size:13px}',
       '.icpc-school-custom{width:100%;margin-top:8px;padding:9px 10px;border-radius:8px;border:1px solid rgba(0,0,0,.16);background:#fff;color:#1b1c1d;font:inherit;font-size:13px}',
-      '.icpc-school-hint{margin:8px 0 0;font-size:11px;line-height:1.7;color:#767676}',
+      '.icpc-school-hint,.icpc-rating-hint{margin:8px 0 0;font-size:11px;line-height:1.7;color:#767676}',
       '.icpc-wc-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 18px;margin:6px 0 12px}',
       '.icpc-wc-grid div{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid rgba(0,0,0,.06);padding-bottom:6px;font-size:13px}',
       '.icpc-wc-panel{margin-bottom:16px}'
@@ -917,7 +959,10 @@
           '<p>建队时选择的学校决定层次与外卡系数；层次越高，正规渠道晋级越容易，外卡越难。</p>' +
           '<p>初始评级也随层次分档，强校下限与上限同时更高：顶尖 1150–1600、一流 1000–1550、强势 850–1500、' +
           '中坚 700–1420、新军 500–1320；自定义校沿用默认区间。新军跨度最大，但顶尖上限最高——' +
-          '强校更容易正面出线，新军则更难、外卡更容易。</p>';
+          '强校更容易正面出线，新军则更难、外卡更容易。</p>' +
+          '<p>建队页面的<b>初始评级</b>框可覆盖上面的随机规则：留空按层次随机；填单个数值（如 <b>1800</b>）' +
+          '直接锁定该评级；填区间（如 <b>1500-2000</b>）在区间内随机。取值对齐到 25 的步长并限制在 500–4000，' +
+          '三名队友评级在队伍评级上下 ±150 生成。</p>';
         scroll.appendChild(sec);
       }, 30);
       return res;
@@ -938,12 +983,32 @@
     if (!hint) return;
     var meta = App.state.icpcSchoolDraft;
     if (!meta) { hint.textContent = ''; return; }
-    var band = tierRange(meta.tier);
     hint.textContent = '层次：' + (TIER_LABEL[meta.tier] || '未收录') +
-      ' · 初始评级 ' + band[0] + '–' + band[1] +
       ' · 每校正式名额 ' + (TIER_QUOTA[meta.tier] || 1) + ' 支' +
       ' · 外卡系数 ×' + (TIER_FACTOR[meta.tier] || 1).toFixed(2) +
       '（本校从未打进区域赛时另有 ×1.7 优先）';
+  }
+
+  function updateRatingHint() {
+    var hint = document.querySelector('.icpc-rating-hint');
+    if (!hint) return;
+    var st = App.state;
+    var spec = st && st.icpcRatingSpec;
+    if (spec && spec.kind === 'fixed') {
+      hint.textContent = '锁定 ' + spec.value + ' · 队友评级在该值上下 ±150 生成';
+      return;
+    }
+    if (spec && spec.kind === 'range') {
+      hint.textContent = '在自定义区间 ' + spec.band[0] + '–' + spec.band[1] + ' 随机，忽略学校层次';
+      return;
+    }
+    var band = tierRange(st && st.icpcSchoolDraft ? st.icpcSchoolDraft.tier : 'X');
+    if (spec && spec.kind === 'bad') {
+      hint.textContent = '无法识别，先按层次区间 ' + band[0] + '–' + band[1] + ' 随机';
+      return;
+    }
+    hint.textContent = '留空＝按层次在 ' + band[0] + '–' + band[1] + ' 随机' +
+      ' · 输入 1800 锁定 · 输入 1500-2000 自定义区间';
   }
 
   function pickerGroups() {
@@ -1007,12 +1072,17 @@
     wrap.innerHTML = '<span>学校</span>' +
       '<div class="field__row"><select class="icpc-school-select" aria-label="选择学校">' + opts + '</select></div>' +
       '<input class="icpc-school-custom" maxlength="20" placeholder="或自定义校名（默认按新军计算）" autocomplete="off">' +
-      '<p class="icpc-school-hint"></p>';
+      '<p class="icpc-school-hint"></p>' +
+      '<span>初始评级</span>' +
+      '<input class="icpc-rating-custom" maxlength="11" inputmode="numeric" aria-label="自定义初始评级" placeholder="留空随机 / 1800 / 1500-2000" autocomplete="off">' +
+      '<p class="icpc-rating-hint"></p>';
     if (anchor && anchor.nextSibling) reg.insertBefore(wrap, anchor.nextSibling);
     else reg.appendChild(wrap);
 
     var sel = wrap.querySelector('.icpc-school-select');
     var custom = wrap.querySelector('.icpc-school-custom');
+    var ratingInput = wrap.querySelector('.icpc-rating-custom');
+    if (App.state.icpcRatingText) ratingInput.value = App.state.icpcRatingText;
     var prevDraft = App.state.icpcSchoolDraft;
     var prevName = prevDraft && prevDraft.name;
     var wanted = prevName && findSchool(prevName) ? prevName : null;
@@ -1039,12 +1109,20 @@
       App.state.icpcSchoolDraft = meta || { name: '北京大学', abbr: '', tier: 'S' };
       App.state.icpcSchoolTouched = true;
       updateSchoolHint();
+      updateRatingHint();
       syncTeamName();
+    }
+    function setRatingDraft() {
+      App.state.icpcRatingText = ratingInput.value;
+      App.state.icpcRatingSpec = parseRatingInput(ratingInput.value);
+      updateRatingHint();
     }
     sel.addEventListener('change', function () { custom.value = ''; setDraft(); });
     custom.addEventListener('input', setDraft);
+    ratingInput.addEventListener('input', setRatingDraft);
     App.state.icpcSchoolTouched = false;
     setDraft();
+    setRatingDraft();
     App.state.icpcSchoolTouched = false;
   }
 
